@@ -20,10 +20,23 @@ object Tunnel {
     var since by mutableStateOf(0L)
         private set
 
+    var rxBytes by mutableStateOf(0L)
+        private set
+
+    var txBytes by mutableStateOf(0L)
+        private set
+
+    var rxSpeed by mutableStateOf(0L)
+        private set
+
+    var txSpeed by mutableStateOf(0L)
+        private set
+
     fun connecting() {
         status = Status.CONNECTING
         detail = ""
         since = 0L
+        resetTraffic()
     }
 
     fun connected() {
@@ -36,11 +49,28 @@ object Tunnel {
         status = Status.STOPPED
         detail = ""
         since = 0L
+        resetTraffic()
     }
 
     fun failed(message: String) {
         status = Status.ERROR
         detail = message
         since = 0L
+        resetTraffic()
+    }
+
+    /** Adds one sample of the interface counters. */
+    fun addTraffic(rx: Long, tx: Long) {
+        rxBytes += rx
+        txBytes += tx
+        rxSpeed = rx
+        txSpeed = tx
+    }
+
+    private fun resetTraffic() {
+        rxBytes = 0L
+        txBytes = 0L
+        rxSpeed = 0L
+        txSpeed = 0L
     }
 }

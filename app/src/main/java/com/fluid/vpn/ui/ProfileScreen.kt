@@ -54,6 +54,7 @@ fun ProfileScreen(
     var port by remember { mutableStateOf(profile.port.toString()) }
     var password by remember { mutableStateOf(profile.password) }
     var sni by remember { mutableStateOf(profile.sni) }
+    var testUrl by remember { mutableStateOf(profile.testUrl) }
     var insecure by remember { mutableStateOf(profile.insecure) }
     var link by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
@@ -90,6 +91,7 @@ fun ProfileScreen(
                 Field(port, { port = it.filter { c -> c.isDigit() } }, "Port", KeyboardType.Number)
                 Field(password, { password = it }, "Password", secret = true)
                 Field(sni, { sni = it }, "SNI (opsional)")
+                Field(testUrl, { testUrl = it }, "URL tes / pinger")
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -140,6 +142,7 @@ fun ProfileScreen(
                             password = parsed.password
                             sni = parsed.sni
                             insecure = parsed.insecure
+                            testUrl = parsed.testUrl
                             notice = "Tautan dibaca"
                         }
                     }
@@ -161,6 +164,7 @@ fun ProfileScreen(
                         password = password,
                         sni = sni.trim(),
                         insecure = insecure,
+                        testUrl = testUrl.trim().ifBlank { Profile.DEFAULT_TEST_URL },
                     ),
                 )
             }

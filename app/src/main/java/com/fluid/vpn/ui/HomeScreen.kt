@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fluid.vpn.Profile
+import com.fluid.vpn.TrafficFormat
 import com.fluid.vpn.Tunnel
 import kotlinx.coroutines.delay
 
@@ -122,6 +123,8 @@ fun HomeScreen(
                 },
             )
             InfoRow("DURASI", if (elapsed > 0) formatDuration(elapsed) else "-")
+            InfoRow("UNDUH (RX)", trafficValue(status, Tunnel.rxSpeed, Tunnel.rxBytes))
+            InfoRow("UNGGAH (TX)", trafficValue(status, Tunnel.txSpeed, Tunnel.txBytes))
         }
 
         Spacer(Modifier.height(22.dp))
@@ -181,6 +184,13 @@ private fun statusHint(
     Tunnel.Status.ERROR -> detail.ifBlank { "Periksa profil lalu coba lagi" }
     else -> if (profile.isValid) "Ketuk tombol untuk menyambung" else "Isi profil dulu"
 }
+
+private fun trafficValue(status: Tunnel.Status, speed: Long, total: Long): String =
+    if (status == Tunnel.Status.CONNECTED) {
+        "${TrafficFormat.speed(speed)} • ${TrafficFormat.bytes(total)}"
+    } else {
+        "-"
+    }
 
 private fun formatDuration(seconds: Long): String {
     val hour = seconds / 3600

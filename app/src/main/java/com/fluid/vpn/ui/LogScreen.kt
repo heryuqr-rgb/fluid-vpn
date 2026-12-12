@@ -44,12 +44,22 @@ fun LogScreen(onBack: () -> Unit, onClear: () -> Unit) {
         ) {
             Text("Log", color = Mist, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPill(if (LogStore.paused) "Lanjut" else "Jeda") { LogStore.togglePaused() }
                 GlassPill("Hapus", onClear)
                 GlassPill("Kembali", onBack)
             }
         }
 
         Spacer(Modifier.height(14.dp))
+
+        if (LogStore.paused) {
+            Text(
+                "Log dijeda. Baris baru tetap masuk di belakang.",
+                color = Aqua.copy(alpha = 0.8f),
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         if (entries.isEmpty()) {
             GlassCard(Modifier.fillMaxWidth()) {

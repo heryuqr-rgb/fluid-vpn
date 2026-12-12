@@ -86,6 +86,11 @@ class FluidVpnService : VpnService(), PlatformInterface {
     @Volatile
     private var defaultInterfaceName: String = ""
 
+    @Volatile
+    private var trafficRunning = false
+
+    private var trafficThread: Thread? = null
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -148,6 +153,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
                         Tunnel.connected()
                         LogStore.add("vpn", "Tersambung")
                         updateNotification("Tersambung")
+                        startTrafficPoller()
                     }
                 }
             } catch (t: Throwable) {
@@ -170,12 +176,64 @@ class FluidVpnService : VpnService(), PlatformInterface {
     }
 
     private fun tearDown() {
+        stopTrafficPoller()
         closeInterfaceMonitorInternal()
         runCatching { box?.close() }
         box = null
         runCatching { tunInterface?.close() }
         tunInterface = null
         running = false
+    }
+
+    // ---------------------------------------------------------------------
+    // Traffic counters
+    // ---------------------------------------------------------------------
+
+    private fun startTrafficPoller() {
+        if (trafficRunning) return
+        trafficRunning = true
+        val thread = Thread {
+            var lastRx = -1L
+            var lastTx = -1L
+            var tick = 0
+            while (trafficRunning) {
+                val sample = TrafficMeter.read()
+                if (sample != null) {
+                    val rx = sample.first
+                    val tx = sample.second
+                    if (lastRx < 0 || rx < lastRx || tx < lastTx) {
+                        // First sample, or the interface counters restarted.
+                        lastRx = rx
+                        lastTx = tx
+                    } else {
+                        Tunnel.addTraffic(rx - lastRx, tx - lastTx)
+                        lastRx = rx
+                        lastTx = tx
+                        tick++
+                        if (tick % 2 == 0) updateTrafficNotification()
+                    }
+                }
+                try {
+                    Thread.sleep(1000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+        trafficThread = thread
+        thread.start()
+    }
+
+    private fun stopTrafficPoller() {
+        trafficRunning = false
+        trafficThread?.interrupt()
+        trafficThread = null
+    }
+
+    private fun updateTrafficNotification() {
+        updateNotification(
+            "Tersambung • ↓ ${TrafficFormat.speed(Tunnel.rxSpeed)} ↑ ${TrafficFormat.speed(Tunnel.txSpeed)}",
+        )
     }
 
     // ---------------------------------------------------------------------
@@ -444,7 +502,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, subText: String? = null): Notification {
         val intent = Intent(this, MainActivity::class.java)
         val pending = PendingIntent.getActivity(
             this,
@@ -452,19 +510,25 @@ class FluidVpnService : VpnService(), PlatformInterface {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Fluid VPN")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pending)
-            .build()
+        if (!subText.isNullOrBlank()) builder.setSubText(subText)
+        return builder.build()
     }
 
     private fun updateNotification(text: String) {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(text))
+        val traffic = if (Tunnel.status == Tunnel.Status.CONNECTED) {
+            "↓ ${TrafficFormat.bytes(Tunnel.rxBytes)} • ↑ ${TrafficFormat.bytes(Tunnel.txBytes)}"
+        } else {
+            null
+        }
+        manager.notify(NOTIFICATION_ID, buildNotification(text, traffic))
     }
 
     private class NetworkInterfaceList(

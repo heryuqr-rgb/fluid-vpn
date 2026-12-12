@@ -17,7 +17,12 @@ data class Profile(
     val insecure: Boolean = false,
     val obfsType: String = "",
     val obfsPassword: String = "",
+    val testUrl: String = DEFAULT_TEST_URL,
 ) {
+    companion object {
+        const val DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
+    }
+
     val isValid: Boolean
         get() = server.isNotBlank() && password.isNotBlank()
 
@@ -101,7 +106,8 @@ object ProfileStore {
                     .put("sni", profile.sni)
                     .put("insecure", profile.insecure)
                     .put("obfs", profile.obfsType)
-                    .put("obfs_password", profile.obfsPassword),
+                    .put("obfs_password", profile.obfsPassword)
+                    .put("test_url", profile.testUrl),
             )
         }
         return array
@@ -123,6 +129,7 @@ object ProfileStore {
                     insecure = item.optBoolean("insecure", false),
                     obfsType = item.optString("obfs"),
                     obfsPassword = item.optString("obfs_password"),
+                    testUrl = item.optString("test_url", Profile.DEFAULT_TEST_URL),
                 ),
             )
         }
@@ -143,6 +150,8 @@ object ProfileStore {
             insecure = old.getBoolean("insecure", false),
             obfsType = old.getString("obfs", "") ?: "",
             obfsPassword = old.getString("obfs_password", "") ?: "",
+            testUrl = old.getString("test_url", Profile.DEFAULT_TEST_URL)
+                ?: Profile.DEFAULT_TEST_URL,
         )
     }
 }

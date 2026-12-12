@@ -23,6 +23,12 @@ object LogStore {
     var version by mutableStateOf(0)
         private set
 
+    /** When paused, the screen keeps the lines it showed at pause time. */
+    var paused by mutableStateOf(false)
+        private set
+
+    private var frozen: List<Entry> = emptyList()
+
     fun add(tag: String, message: String) {
         val entry = Entry(System.currentTimeMillis(), tag, message)
         synchronized(lock) {
@@ -32,14 +38,27 @@ object LogStore {
         version++
     }
 
-    fun snapshot(): List<Entry> = synchronized(lock) { items.toList() }
+    fun snapshot(): List<Entry> = if (paused) frozen else synchronized(lock) { items.toList() }
 
-    fun clear() {
-        synchronized(lock) { items.clear() }
+    fun togglePaused() {
+        if (paused) {
+            frozen = emptyList()
+            paused = false
+        } else {
+            frozen = synchronized(lock) { items.toList() }
+            paused = true
+        }
         version++
     }
 
+    fun clear() {
+        synchronized(lock) { items.clear() }
+        frozen = emptyList()
+        version++
+    }
+
+    private val clockLock = Any()
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
-    fun formatTime(time: Long): String = clock.format(Date(time))
+    fun formatTime(time: Long): String = synchronized(clockLock) { clock.format(Date(time)) }
 }
