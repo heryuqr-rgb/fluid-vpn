@@ -7,8 +7,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager.NameNotFoundException
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -23,9 +29,10 @@ import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import java.net.NetworkInterface as JavaNetworkInterface
 
 /**
- * Android VPN service. It owns the TUN interface and the sing-box core.
+ * Android VPN service. It owns the TUN interface, the network monitor and the sing-box core.
  */
 class FluidVpnService : VpnService(), PlatformInterface {
 
@@ -46,6 +53,13 @@ class FluidVpnService : VpnService(), PlatformInterface {
             val intent = Intent(context, FluidVpnService::class.java).setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
         }
+
+        // Linux interface flags that libbox reads.
+        private const val IFF_UP = 0x1
+        private const val IFF_LOOPBACK = 0x8
+        private const val IFF_POINTOPOINT = 0x10
+        private const val IFF_RUNNING = 0x40
+        private const val IFF_MULTICAST = 0x1000
     }
 
     @Volatile
@@ -55,6 +69,22 @@ class FluidVpnService : VpnService(), PlatformInterface {
 
     @Volatile
     private var running = false
+
+    private val connectivity: ConnectivityManager?
+        get() = getSystemService(ConnectivityManager::class.java)
+
+    private val monitorLock = Any()
+
+    @Volatile
+    private var monitorListener: InterfaceUpdateListener? = null
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var defaultNetwork: Network? = null
+
+    @Volatile
+    private var defaultInterfaceName: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -83,15 +113,17 @@ class FluidVpnService : VpnService(), PlatformInterface {
     private fun startTunnel() {
         if (running) return
 
-        val profile = ProfileStore.load(this)
+        val profile = ProfileStore.active(this)
         if (!profile.isValid) {
             Tunnel.failed("Server dan password belum diisi")
+            LogStore.add("error", "Profil belum lengkap")
             stopSelf()
             return
         }
 
         running = true
         Tunnel.connecting()
+        LogStore.add("vpn", "Menyambung ke ${profile.endpoint}")
         startForeground(NOTIFICATION_ID, buildNotification("Menyambungkan…"))
 
         Thread {
@@ -103,6 +135,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
                 options.fixAndroidStack = true
                 Libbox.setup(options)
 
+                LogStore.add("vpn", "Menyalakan inti sing-box")
                 val service = Libbox.newService(HysteriaConfig.build(profile), this)
                 if (!running) {
                     runCatching { service.close() }
@@ -113,11 +146,13 @@ class FluidVpnService : VpnService(), PlatformInterface {
                     } else {
                         box = service
                         Tunnel.connected()
+                        LogStore.add("vpn", "Tersambung")
                         updateNotification("Tersambung")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "failed to start core", t)
+                LogStore.add("error", t.message ?: "Gagal menyambung")
                 Tunnel.failed(t.message ?: "Gagal menyambung")
                 tearDown()
                 stopForeground(true)
@@ -127,6 +162,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
     }
 
     private fun stopTunnel() {
+        LogStore.add("vpn", "Terputus")
         tearDown()
         Tunnel.stopped()
         stopForeground(true)
@@ -134,6 +170,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
     }
 
     private fun tearDown() {
+        closeInterfaceMonitorInternal()
         runCatching { box?.close() }
         box = null
         runCatching { tunInterface?.close() }
@@ -189,10 +226,17 @@ class FluidVpnService : VpnService(), PlatformInterface {
         builder.addDnsServer("1.1.1.1")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
+        // Tell Android which network sits under the tunnel.
+        val underlying = defaultNetwork
+        if (underlying != null) {
+            runCatching { builder.setUnderlyingNetworks(arrayOf(underlying)) }
+        }
+
         val pfd = builder.establish() ?: error("Tidak bisa membuat antarmuka VPN")
 
         runCatching { tunInterface?.close() }
         tunInterface = pfd
+        LogStore.add("vpn", "Antarmuka TUN siap")
         return pfd.fd
     }
 
@@ -206,6 +250,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
 
     override fun writeLog(message: String) {
         Log.i("sing-box", message)
+        LogStore.add("core", message)
     }
 
     override fun findConnectionOwner(
@@ -226,15 +271,144 @@ class FluidVpnService : VpnService(), PlatformInterface {
             -1
         }
 
+    /**
+     * Watches the default network with ConnectivityManager and passes it to sing-box.
+     */
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        // auto_detect_interface is off, so the core does not need this monitor.
+        synchronized(monitorLock) {
+            monitorListener = listener
+            if (networkCallback != null) return
+
+            val manager = connectivity ?: run {
+                LogStore.add("error", "ConnectivityManager tidak tersedia")
+                return
+            }
+
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    pushDefaultInterface(network, null)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    pushDefaultInterface(network, caps)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
+                    pushDefaultInterface(network, null)
+                }
+
+                override fun onLost(network: Network) {
+                    if (defaultNetwork == network) {
+                        defaultNetwork = null
+                        defaultInterfaceName = ""
+                        LogStore.add("net", "Jaringan default hilang")
+                    }
+                }
+            }
+
+            networkCallback = callback
+            runCatching { manager.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper())) }
+                .onFailure {
+                    networkCallback = null
+                    LogStore.add("error", "Monitor jaringan gagal: ${it.message}")
+                    return
+                }
+
+            // Send the current network at once, do not wait for a change.
+            runCatching {
+                val current = manager.activeNetwork
+                if (current != null) pushDefaultInterface(current, manager.getNetworkCapabilities(current))
+            }
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        // no-op
+        synchronized(monitorLock) {
+            if (monitorListener === listener) closeInterfaceMonitorInternal()
+        }
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator = EmptyInterfaces
+    private fun closeInterfaceMonitorInternal() {
+        synchronized(monitorLock) {
+            val callback = networkCallback ?: return
+            networkCallback = null
+            monitorListener = null
+            runCatching { connectivity?.unregisterNetworkCallback(callback) }
+        }
+    }
+
+    private fun pushDefaultInterface(network: Network, caps: NetworkCapabilities?) {
+        val manager = connectivity ?: return
+        val capabilities = caps ?: runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return
+        val props = runCatching { manager.getLinkProperties(network) }.getOrNull() ?: return
+        val name = props.interfaceName ?: return
+        val index = runCatching { JavaNetworkInterface.getByName(name)?.index ?: 0 }.getOrDefault(0)
+        if (index <= 0) return
+
+        val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val constrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
+        } else {
+            false
+        }
+
+        defaultNetwork = network
+        if (defaultInterfaceName != name) {
+            defaultInterfaceName = name
+            LogStore.add("net", "Jaringan default: $name (index $index)${if (metered) " • berbayar" else ""}")
+        }
+        monitorListener?.updateDefaultInterface(name, index, metered, constrained)
+    }
+
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val list = ArrayList<io.nekohasekai.libbox.NetworkInterface>()
+        runCatching {
+            val all = JavaNetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (all.hasMoreElements()) {
+                val ni = all.nextElement()
+                if (!ni.isUp) continue
+                if (ni.name == tunInterfaceName()) continue
+
+                val item = io.nekohasekai.libbox.NetworkInterface()
+                item.index = ni.index
+                item.name = ni.name
+                item.mtu = runCatching { ni.mtu }.getOrDefault(1500)
+                item.flags = flagsOf(ni)
+                item.type = typeOf(ni.name)
+                item.metered = !ni.isLoopback && connectivity?.isActiveNetworkMetered == true
+                item.addresses = StringList(addressPrefixes(ni))
+                item.dnsServer = StringList(emptyList())
+                list.add(item)
+            }
+        }
+        return NetworkInterfaceList(list)
+    }
+
+    private fun tunInterfaceName(): String = "tun0"
+
+    private fun flagsOf(ni: JavaNetworkInterface): Int {
+        var flags = 0
+        if (ni.isUp) flags = flags or IFF_UP or IFF_RUNNING
+        if (ni.isLoopback) flags = flags or IFF_LOOPBACK
+        if (ni.isPointToPoint) flags = flags or IFF_POINTOPOINT
+        if (runCatching { ni.supportsMulticast() }.getOrDefault(false)) flags = flags or IFF_MULTICAST
+        return flags
+    }
+
+    private fun typeOf(name: String): Int = when {
+        name.startsWith("wlan") || name.startsWith("wifi") -> Libbox.InterfaceTypeWIFI
+        name.startsWith("rmnet") || name.startsWith("ccmni") ||
+            name.startsWith("pdp") || name.startsWith("wwan") -> Libbox.InterfaceTypeCellular
+        name.startsWith("eth") -> Libbox.InterfaceTypeEthernet
+        else -> Libbox.InterfaceTypeOther
+    }
+
+    private fun addressPrefixes(ni: JavaNetworkInterface): List<String> =
+        ni.interfaceAddresses.mapNotNull { address ->
+            val host = address.address?.hostAddress ?: return@mapNotNull null
+            val clean = host.substringBefore('%')
+            if (clean.isBlank()) null else "$clean/${address.networkPrefixLength}"
+        }
 
     override fun underNetworkExtension(): Boolean = false
 
@@ -252,6 +426,7 @@ class FluidVpnService : VpnService(), PlatformInterface {
 
     override fun sendNotification(notification: io.nekohasekai.libbox.Notification) {
         Log.i(TAG, "core notification: ${notification.title}")
+        LogStore.add("core", notification.title + if (notification.body.isBlank()) "" else ": ${notification.body}")
     }
 
     // ---------------------------------------------------------------------
@@ -292,10 +467,25 @@ class FluidVpnService : VpnService(), PlatformInterface {
         manager.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
-    private object EmptyInterfaces : NetworkInterfaceIterator {
-        override fun hasNext(): Boolean = false
-        override fun next(): io.nekohasekai.libbox.NetworkInterface =
-            throw NoSuchElementException()
+    private class NetworkInterfaceList(
+        private val items: List<io.nekohasekai.libbox.NetworkInterface>,
+    ) : NetworkInterfaceIterator {
+        private var index = 0
+        override fun hasNext(): Boolean = index < items.size
+        override fun next(): io.nekohasekai.libbox.NetworkInterface {
+            if (!hasNext()) throw NoSuchElementException()
+            return items[index++]
+        }
+    }
+
+    private class StringList(private val items: List<String>) : StringIterator {
+        private var index = 0
+        override fun len(): Int = items.size
+        override fun hasNext(): Boolean = index < items.size
+        override fun next(): String {
+            if (!hasNext()) throw NoSuchElementException()
+            return items[index++]
+        }
     }
 
     private object EmptyStrings : StringIterator {
