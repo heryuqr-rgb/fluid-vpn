@@ -141,7 +141,10 @@ class FluidVpnService : VpnService(), PlatformInterface {
                 Libbox.setup(options)
 
                 LogStore.add("vpn", "Menyalakan inti sing-box")
-                val service = Libbox.newService(HysteriaConfig.build(profile), this)
+                val service = Libbox.newService(
+                    HysteriaConfig.build(profile, DnsSettingsStore.load(this)),
+                    this,
+                )
                 if (!running) {
                     runCatching { service.close() }
                 } else {

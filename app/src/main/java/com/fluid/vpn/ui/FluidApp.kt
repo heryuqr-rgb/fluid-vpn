@@ -7,11 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.fluid.vpn.DnsSettingsStore
 import com.fluid.vpn.LogStore
 import com.fluid.vpn.Profile
 import com.fluid.vpn.ProfileStore
 
-private enum class Screen { HOME, PROFILES, EDIT, LOG }
+private enum class Screen { HOME, PROFILES, EDIT, LOG, SETTINGS }
 
 @Composable
 fun FluidApp(onToggle: () -> Unit) {
@@ -36,6 +37,7 @@ fun FluidApp(onToggle: () -> Unit) {
                     onToggle = onToggle,
                     onOpenProfile = { screen = Screen.PROFILES },
                     onOpenLogs = { screen = Screen.LOG },
+                    onOpenSettings = { screen = Screen.SETTINGS },
                 )
 
                 Screen.PROFILES -> ProfilesScreen(
@@ -73,6 +75,15 @@ fun FluidApp(onToggle: () -> Unit) {
                 Screen.LOG -> LogScreen(
                     onBack = { screen = Screen.HOME },
                     onClear = { LogStore.clear() },
+                )
+
+                Screen.SETTINGS -> SettingsScreen(
+                    settings = DnsSettingsStore.load(context),
+                    onSave = { settings ->
+                        DnsSettingsStore.save(context, settings)
+                        screen = Screen.HOME
+                    },
+                    onBack = { screen = Screen.HOME },
                 )
             }
         }
