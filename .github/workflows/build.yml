@@ -1,0 +1,76 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, dev, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install gomobile
+        run: |
+          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Init gomobile
+        run: gomobile init
+
+      - name: Build libbox (sing-box core, arm64)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.12.9 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sbing"
+          mkdir -p app/libs
+          cd "$RUNNER_TEMP/sbing"
+          gomobile bind -v \
+            -o "$GITHUB_WORKSPACE/app/libs/libbox.aar" \
+            -target android/arm64 \
+            -androidapi 24 \
+            -javapkg=io.nekohasekai \
+            -libname=box \
+            -trimpath -buildvcs=false \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.12.9 -s -w -buildid= -checklinkname=0" \
+            -tags "with_gvisor,with_quic,with_utls,with_clash_api,with_wireguard,badlinkname,tfogo_checklinkname0" \
+            ./experimental/libbox
+          ls -lh "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/fluid-vpn-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fluid-vpn-apk
+          path: out/fluid-vpn-arm64.apk
