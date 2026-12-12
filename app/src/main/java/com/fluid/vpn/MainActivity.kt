@@ -36,10 +36,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             FluidTheme {
-                FluidApp(
-                    onToggle = { toggleTunnel() },
-                    onSaveProfile = { profile -> ProfileStore.save(this, profile) },
-                )
+                FluidApp(onToggle = { toggleTunnel() })
             }
         }
     }
@@ -59,7 +56,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startTunnel() {
-        val profile = ProfileStore.load(this)
+        val profile = ProfileStore.active(this)
         if (!profile.isValid) {
             Tunnel.failed("Isi server dan password dulu")
             return

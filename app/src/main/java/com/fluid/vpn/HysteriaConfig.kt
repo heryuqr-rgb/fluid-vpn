@@ -11,7 +11,7 @@ object HysteriaConfig {
     fun build(profile: Profile, mtu: Int = 1400): String {
         val root = JSONObject()
 
-        root.put("log", JSONObject().put("level", "warn").put("timestamp", false))
+        root.put("log", JSONObject().put("level", "info").put("timestamp", true))
 
         val proxy = JSONObject()
             .put("type", "hysteria2")
@@ -73,7 +73,7 @@ object HysteriaConfig {
         val route = JSONObject()
             .put("rules", JSONArray().put(JSONObject().put("protocol", "dns").put("action", "hijack-dns")))
             .put("final", "proxy")
-            .put("auto_detect_interface", false)
+            .put("auto_detect_interface", true)
             .put("default_domain_resolver", "bootstrap")
         root.put("route", route)
 

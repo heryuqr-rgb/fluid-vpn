@@ -34,6 +34,7 @@ fun HomeScreen(
     profile: Profile,
     onToggle: () -> Unit,
     onOpenProfile: () -> Unit,
+    onOpenLogs: () -> Unit,
 ) {
     val status = Tunnel.status
     val detail = Tunnel.detail
@@ -80,7 +81,10 @@ fun HomeScreen(
                     letterSpacing = 3.sp,
                 )
             }
-            GlassPill("Profil", onOpenProfile)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPill("Log", onOpenLogs)
+                GlassPill("Profil", onOpenProfile)
+            }
         }
 
         Spacer(Modifier.weight(1f))

@@ -49,6 +49,7 @@ fun ProfileScreen(
     onSave: (Profile) -> Unit,
     onBack: () -> Unit,
 ) {
+    var name by remember { mutableStateOf(profile.name) }
     var server by remember { mutableStateOf(profile.server) }
     var port by remember { mutableStateOf(profile.port.toString()) }
     var password by remember { mutableStateOf(profile.password) }
@@ -84,6 +85,7 @@ fun ProfileScreen(
             GlassCard(Modifier.fillMaxWidth()) {
                 Text("Server Hysteria2", color = Mist, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
+                Field(name, { name = it }, "Nama profil")
                 Field(server, { server = it }, "Alamat server")
                 Field(port, { port = it.filter { c -> c.isDigit() } }, "Port", KeyboardType.Number)
                 Field(password, { password = it }, "Password", secret = true)
@@ -132,6 +134,7 @@ fun ProfileScreen(
                         if (parsed == null) {
                             notice = "Tautan tidak valid"
                         } else {
+                            name = parsed.name
                             server = parsed.server
                             port = parsed.port.toString()
                             password = parsed.password
@@ -152,7 +155,7 @@ fun ProfileScreen(
                 val cleaned = server.trim().removePrefix("https://").removePrefix("http://").trim('/')
                 onSave(
                     profile.copy(
-                        name = if (cleaned.isBlank()) "Hysteria2" else cleaned,
+                        name = name.trim().ifBlank { if (cleaned.isBlank()) "Hysteria2" else cleaned },
                         server = cleaned,
                         port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: 443,
                         password = password,
@@ -201,7 +204,7 @@ private fun Field(
 }
 
 @Composable
-private fun SolidButton(
+internal fun SolidButton(
     text: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,

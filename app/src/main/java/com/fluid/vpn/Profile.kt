@@ -1,10 +1,14 @@
 package com.fluid.vpn
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
+import java.util.UUID
 
 data class Profile(
+    val id: String = UUID.randomUUID().toString(),
     val name: String = "Hysteria2",
     val server: String = "",
     val port: Int = 443,
@@ -19,37 +23,127 @@ data class Profile(
 
     val endpoint: String
         get() = if (server.isBlank()) "-" else "$server:$port"
+
+    val title: String
+        get() = name.ifBlank { server.ifBlank { "Hysteria2" } }
 }
 
+/**
+ * Stores a list of profiles and the active one.
+ */
 object ProfileStore {
 
-    private const val PREFS = "fluid_profile"
+    private const val PREFS = "fluid_profiles"
+    private const val LEGACY_PREFS = "fluid_profile"
+    private const val KEY_LIST = "list"
+    private const val KEY_ACTIVE = "active_id"
 
-    fun load(context: Context): Profile {
-        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return Profile(
-            name = p.getString("name", "Hysteria2") ?: "Hysteria2",
-            server = p.getString("server", "") ?: "",
-            port = p.getInt("port", 443),
-            password = p.getString("password", "") ?: "",
-            sni = p.getString("sni", "") ?: "",
-            insecure = p.getBoolean("insecure", false),
-            obfsType = p.getString("obfs", "") ?: "",
-            obfsPassword = p.getString("obfs_password", "") ?: "",
-        )
+    fun profiles(context: Context): List<Profile> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_LIST, null)
+        if (raw.isNullOrBlank()) {
+            val migrated = migrate(context) ?: return emptyList()
+            write(context, listOf(migrated), migrated.id)
+            return listOf(migrated)
+        }
+        return runCatching { decode(raw) }.getOrDefault(emptyList())
     }
 
-    fun save(context: Context, profile: Profile) {
+    fun activeId(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACTIVE, null)
+
+    fun active(context: Context): Profile {
+        val list = profiles(context)
+        val id = activeId(context)
+        return list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: Profile()
+    }
+
+    fun select(context: Context, id: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("name", profile.name)
-            .putString("server", profile.server)
-            .putInt("port", profile.port)
-            .putString("password", profile.password)
-            .putString("sni", profile.sni)
-            .putBoolean("insecure", profile.insecure)
-            .putString("obfs", profile.obfsType)
-            .putString("obfs_password", profile.obfsPassword)
+            .putString(KEY_ACTIVE, id)
             .apply()
+    }
+
+    /** Adds a new profile or updates one with the same id. The profile becomes active. */
+    fun save(context: Context, profile: Profile) {
+        val list = profiles(context).toMutableList()
+        val index = list.indexOfFirst { it.id == profile.id }
+        if (index >= 0) list[index] = profile else list.add(profile)
+        write(context, list, profile.id)
+    }
+
+    fun remove(context: Context, id: String) {
+        val list = profiles(context).filterNot { it.id == id }
+        val nextActive = if (activeId(context) == id) list.firstOrNull()?.id else activeId(context)
+        write(context, list, nextActive)
+    }
+
+    private fun write(context: Context, list: List<Profile>, activeId: String?) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_LIST, encode(list).toString())
+            .apply {
+                if (activeId == null) remove(KEY_ACTIVE) else putString(KEY_ACTIVE, activeId)
+            }
+            .apply()
+    }
+
+    private fun encode(list: List<Profile>): JSONArray {
+        val array = JSONArray()
+        list.forEach { profile ->
+            array.put(
+                JSONObject()
+                    .put("id", profile.id)
+                    .put("name", profile.name)
+                    .put("server", profile.server)
+                    .put("port", profile.port)
+                    .put("password", profile.password)
+                    .put("sni", profile.sni)
+                    .put("insecure", profile.insecure)
+                    .put("obfs", profile.obfsType)
+                    .put("obfs_password", profile.obfsPassword),
+            )
+        }
+        return array
+    }
+
+    private fun decode(raw: String): List<Profile> {
+        val array = JSONArray(raw)
+        val list = ArrayList<Profile>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            list.add(
+                Profile(
+                    id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = item.optString("name", "Hysteria2"),
+                    server = item.optString("server"),
+                    port = item.optInt("port", 443),
+                    password = item.optString("password"),
+                    sni = item.optString("sni"),
+                    insecure = item.optBoolean("insecure", false),
+                    obfsType = item.optString("obfs"),
+                    obfsPassword = item.optString("obfs_password"),
+                ),
+            )
+        }
+        return list
+    }
+
+    /** Reads the old single-profile storage once. */
+    private fun migrate(context: Context): Profile? {
+        val old = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        val server = old.getString("server", "") ?: ""
+        if (server.isBlank()) return null
+        return Profile(
+            name = old.getString("name", "Hysteria2") ?: "Hysteria2",
+            server = server,
+            port = old.getInt("port", 443),
+            password = old.getString("password", "") ?: "",
+            sni = old.getString("sni", "") ?: "",
+            insecure = old.getBoolean("insecure", false),
+            obfsType = old.getString("obfs", "") ?: "",
+            obfsPassword = old.getString("obfs_password", "") ?: "",
+        )
     }
 }
 
